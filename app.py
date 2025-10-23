@@ -1,4 +1,4 @@
-from flask import Flask, render_template, request, redirect, url_for
+from flask import Flask, render_template, request, redirect, url_for, session
 from models import db, Task
 from datetime import date, datetime, timedelta
 import os
@@ -7,6 +7,8 @@ def create_app():
     app = Flask(__name__)
     app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///tasks.db'
     app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+    # Enable sessions for UI toggle state
+    app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY', 'dev-secret')
     db.init_app(app)
     return app
 
@@ -18,7 +20,15 @@ def index():
     today_tasks = Task.query.filter(Task.due_date == today).order_by(Task.created_at).all()
     future_tasks = Task.query.filter(Task.due_date > today).order_by(Task.due_date).all()
     backlog_tasks = Task.query.filter(Task.due_date == None).order_by(Task.created_at).all()
-    return render_template('index.html', today_tasks=today_tasks, future_tasks=future_tasks, backlog_tasks=backlog_tasks, today=today)
+    auto_promote = bool(session.get('auto_promote', False))
+    return render_template(
+        'index.html',
+        today_tasks=today_tasks,
+        future_tasks=future_tasks,
+        backlog_tasks=backlog_tasks,
+        today=today,
+        auto_promote=auto_promote,
+    )
 
 @app.route('/add', methods=['POST'])
 def add_task():
@@ -32,6 +42,9 @@ def add_task():
             due_date = datetime.strptime(due_date_str, '%Y-%m-%d').date()
         except ValueError:
             due_date = None
+    # Auto-Promote mode: backlog entries (no date) are promoted to Today
+    if due_date is None and bool(session.get('auto_promote', False)):
+        due_date = date.today()
     t = Task(title=title, due_date=due_date)
     db.session.add(t)
     db.session.commit()
@@ -48,6 +61,14 @@ def move_task(id):
     elif action == 'to_backlog':
         task.due_date = None
     db.session.commit()
+    return redirect(url_for('index'))
+
+@app.route('/toggle_auto_promote', methods=['POST'])
+def toggle_auto_promote():
+    # Support hidden+checkbox pattern: check any '1' in values
+    values = request.form.getlist('enabled')
+    enabled = '1' in values or 'true' in values or 'on' in values
+    session['auto_promote'] = enabled
     return redirect(url_for('index'))
 
 @app.route('/complete/<int:id>', methods=['POST'])
